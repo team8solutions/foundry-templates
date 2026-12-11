@@ -11,8 +11,8 @@
 // (each app has its own database, enforced by the app's identity), and Preview ("dev") never touches
 // what real users created on the published app ("prod").
 //
-// It works the same wherever the app is published (Google Cloud stores it in Firestore, Azure and
-// previews in Postgres), so use only what this module offers: collection() and document(); a
+// It works the same wherever the app is published (Google Cloud stores it in Firestore, Azure in Cosmos
+// DB or Postgres, previews in Postgres), so use only what this module offers: collection() and document(); a
 // document's get/set(data, { merge })/create/update/delete and collection(); a collection's add/doc/
 // get/listDocuments, where(field, op, value) with ==, !=, <, <=, >, >=, in, not-in, array-contains,
 // array-contains-any, orderBy(field, "asc" | "desc"), limit, limitToLast, offset, cursors and
@@ -21,12 +21,13 @@
 // from here. Never import @google-cloud, @azure or pg in app code.
 import { appRequire, node } from "./_server.mjs";
 import * as store from "./_store-postgres.mjs";
+import * as cosmos from "./_store-cosmos.mjs";
 
 export const { AlreadyExists, NotFound } = store;
 
-// Where this app's data lives, set by the platform: "firestore" (Google Cloud) or "postgres" (Azure,
-// and previews).
-export const BACKEND = (process.env.SYMPOSIA_DATA_BACKEND || "").trim() === "postgres" ? "postgres" : "firestore";
+// Where this app's data lives, set by the platform: "firestore" (Google Cloud), "cosmos" (Azure) or
+// "postgres" (previews, and apps Azure published before Cosmos).
+export const BACKEND = { postgres: "postgres", cosmos: "cosmos" }[(process.env.SYMPOSIA_DATA_BACKEND || "").trim()] ?? "firestore";
 
 // The app this code belongs to. Set by the platform for both Preview and the published site; falls
 // back to the working directory's name so a bare local run still does something sensible.
@@ -61,6 +62,7 @@ export function databaseId() {
 let client;
 function client_() {
   if (!client && BACKEND === "postgres") client = store.client();
+  if (!client && BACKEND === "cosmos") client = cosmos.client();
   if (!client) {
     const { Firestore } = appRequire("@google-cloud/firestore");
     client = new Firestore({ projectId: process.env.GOOGLE_CLOUD_PROJECT || undefined, databaseId: databaseId() });
@@ -68,7 +70,8 @@ function client_() {
   return client;
 }
 
-const fieldValue = () => (BACKEND === "postgres" ? store.FieldValue : appRequire("@google-cloud/firestore").FieldValue);
+// The Postgres and Cosmos stores share one FieldValue.
+const fieldValue = () => (BACKEND === "firestore" ? appRequire("@google-cloud/firestore").FieldValue : store.FieldValue);
 export const FieldValue = {
   serverTimestamp: () => fieldValue().serverTimestamp(),
   delete: () => fieldValue().delete(),

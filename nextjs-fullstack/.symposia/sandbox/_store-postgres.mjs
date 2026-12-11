@@ -1,4 +1,4 @@
-// Saved data in Postgres, for #sandbox/db where Firestore is not available (Azure, previews): the
+// Saved data in Postgres, for #sandbox/db where Firestore is not available (previews, Azure apps on Postgres): the
 // Node twin of _store_postgres.py. It reads and writes the same table in the same format, so the two
 // share data.
 //
@@ -253,7 +253,10 @@ class Query {
   endBefore(...values) { return this._with(this._cursor(values, true, "end")); }
   get() { return this._client._atomic((db) => db.query(this)).then((docs) => new QuerySnapshot(docs)); }
   count() {
-    return { get: async () => { const { size } = await this.get(); return { data: () => ({ count: size }) }; } };
+    return { get: async () => {
+      const count = (await this._client._count?.(this)) ?? (await this.get()).size; // a store that can count without reading
+      return { data: () => ({ count }) };
+    } };
   }
 }
 
@@ -379,7 +382,10 @@ class Session {
       where.push(`(${compared.join(", ")}) ${op} (${encoded.join(", ")})`);
     }
     const order = columns.map((c, i) => `${c} ${(orders[i][1] === "desc") !== last ? "DESC" : "ASC"}`);
-    order.push(`id ${last ? "DESC" : "ASC"}`);
+    // As in Firestore, ties are in id order, in the direction of the last orderBy: the order cursors compare
+    // in, so a page that starts after a document skips none of its ties.
+    const tiesDescending = orders.length > 0 && (orders.at(-1)[1] === "desc") !== last;
+    order.push(`id ${tiesDescending ? "DESC" : "ASC"}`);
     let sql = `SELECT id, data, create_time, update_time FROM ${TABLE} WHERE ${where.join(" AND ")} ORDER BY ${order.join(", ")}`;
     if (limit != null) sql += ` LIMIT ${p(limit)}`;
     if (offset) sql += ` OFFSET ${p(offset)}`;
@@ -494,3 +500,7 @@ export function client() {
   if (!url) throw new Error("this app's database is not configured (SYMPOSIA_DATABASE_URL unset)");
   return new Client(url);
 }
+
+// The Firestore-shaped part, shared with the Cosmos store (_store-cosmos.mjs), which keeps the same format.
+export { OPERATORS, apply, autoId, dateText, decode, encode, fields, isMap, merge, resolve, split, stamp, WriteResult,
+  DocumentSnapshot, QuerySnapshot, Query, CollectionReference, Transaction, WriteBatch, SERVER_TIMESTAMP, DELETE_FIELD };
