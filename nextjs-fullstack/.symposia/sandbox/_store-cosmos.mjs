@@ -5,8 +5,9 @@
 // The Firestore-shaped part (references, queries, values and their checks) is _store-postgres.mjs's,
 // over one Cosmos container per app: each document is an item keyed by its collection path and id.
 //
-// Cosmos has no locks. A write reads the item it changes, and everything a write, batch or transaction
-// changes goes to Cosmos as one transactional batch, each item checked against the version (etag) read;
+// Cosmos has no locks. A write reads the item it changes (a batch or transaction reads all the items its
+// writes change in one query), and everything a write, batch or transaction changes goes to Cosmos as one
+// transactional batch, each item checked against the version (etag) read;
 // when another write got in first, the whole of it runs again. All of an app environment's documents
 // are one logical partition (its "_env/prod" root), so any of them can be in one batch.
 //
@@ -268,6 +269,24 @@ class Session {
     return [key, this._read.get(key)];
   }
 
+  // Reads the documents writes will change in one query per environment, rather than one read each.
+  async _prefetch(refs) {
+    const wanted = new Map();
+    for (const ref of refs) {
+      const key = itemId(ref._parent, ref.id);
+      if (this._read.has(key) || this._changes.has(key)) continue;
+      const pk = partition(ref._parent);
+      if (!wanted.has(pk)) wanted.set(pk, new Set());
+      wanted.get(pk).add(key);
+    }
+    for (const [pk, keys] of wanted) {
+      const ids = [...keys].sort();
+      const items = await this.client._queryItems(`${SELECT}ARRAY_CONTAINS(@ids, c.id)`, [{ name: "@ids", value: ids }], pk);
+      const found = new Map(items.map((item) => [item.id, item]));
+      for (const key of ids) this._read.set(key, found.get(key) ?? null);
+    }
+  }
+
   async read(ref) {
     const [, item] = await this._load(ref);
     return new DocumentSnapshot(ref, item ? item.data : null, time(item?.create_time), time(item?.update_time));
@@ -409,6 +428,15 @@ class Session {
 // Like Firestore's batch. Up to 100 writes commit all or nothing; a larger batch commits in parts of 100
 // writes, each all or nothing, in order (Cosmos's transactional batches hold 100 operations): when one part
 // fails, the parts before it stay written.
+// The documents writes change, learnt by running them against a stand-in for a session.
+function touched(writes) {
+  const refs = [];
+  const note = (ref) => { refs.push(ref); };
+  const recorder = { set: note, create: note, update: note, delete: note };
+  for (const write of writes) write(recorder);
+  return refs;
+}
+
 class WriteBatch extends BaseBatch {
   async commit() {
     const writes = this._writes;
@@ -416,7 +444,9 @@ class WriteBatch extends BaseBatch {
     const results = [];
     for (let i = 0; i < writes.length; i += BATCH_MAX) {
       const part = writes.slice(i, i + BATCH_MAX);
+      const refs = touched(part);
       results.push(...await this._client._atomic(async (db) => {
+        await db._prefetch(refs);
         const done = [];
         for (const write of part) done.push(await write(db));
         return done;
@@ -513,6 +543,7 @@ export class Client {
     return this._atomic(async (db) => {
       const transaction = new Transaction(db);
       const result = await fn(transaction);
+      await db._prefetch(touched(transaction._writes));
       for (const write of transaction._writes) await write(db);
       return result;
     });
