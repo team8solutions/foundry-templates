@@ -110,12 +110,17 @@ export declare class AlreadyExists extends Error {}
 /** `error instanceof NotFound` after update() of a missing document. */
 export declare class NotFound extends Error {}
 
-export declare const BACKEND: "firestore" | "postgres";
+export declare const BACKEND: "firestore" | "postgres" | "cosmos";
 export declare function appSlug(): string;
 export declare function env(): "dev" | "prod";
 export declare function databaseId(): string;
 /** A collection scoped to this app and environment ("dev" in Preview, "prod" when published). */
 export declare function collection<T = DocumentData>(name: string): CollectionReference<T>;
 export declare function document<T = DocumentData>(collectionName: string, id: string): DocumentReference<T>;
+/** Applies the writes of fn together. Keep a transaction to 100 documents or fewer (Cosmos DB's limit). */
 export declare function runTransaction<R>(fn: (transaction: Transaction) => Promise<R>): Promise<R>;
+/**
+ * Several writes applied together. Up to 100 writes apply all or nothing everywhere; a larger batch is
+ * written in parts of 100 on Cosmos DB, so commit bulk imports in batches of up to 100.
+ */
 export declare function batch(): WriteBatch;

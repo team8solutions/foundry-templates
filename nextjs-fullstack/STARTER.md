@@ -70,7 +70,7 @@ npm run test:integration
 - Validate every request at runtime. TypeScript types do not validate network data.
 - Call the server authorization helpers in every protected route or mutation. UI visibility is not authorization.
 - Scope every read and write to the signed-in user's or their team's documents. Never trust a browser-supplied user or team ID.
-- Use `runTransaction` or `batch` when several documents must change together, as sign-up, profile and password changes do. Catch `AlreadyExists` and `NotFound` from `#sandbox/db`.
+- Use `runTransaction` or `batch` when several documents must change together, as sign-up, profile and password changes do. Keep each to 100 documents or fewer; commit bulk imports in batches of up to 100. Catch `AlreadyExists` and `NotFound` from `#sandbox/db`.
 - Keep `GET /api/healthz` as process liveness only. It does not prove database readiness.
 - Configure rate limits for signup and signin at the trusted edge before public launch.
 - Keep preview embedding support. Do not add `X-Frame-Options: DENY` without coordinating with the platform.
