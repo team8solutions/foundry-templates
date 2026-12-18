@@ -13,11 +13,13 @@ import { node } from "./_server.mjs";
 const UNAVAILABLE = "AI is available only in Foundry previews and published apps";
 
 export class AIError extends Error {
-  constructor(message) { super(message); this.name = "AIError"; }
+  constructor(message, status) { super(message); this.name = "AIError"; this.status = status; }
 }
 
 let cached = { token: "", until: 0 };
 let config;
+let configAt = 0;
+const CONFIG_MS = 5 * 60_000;
 
 function base() {
   const url = (process.env.SYMPOSIA_AI_URL || "").trim().replace(/\/+$/, "");
@@ -50,19 +52,43 @@ async function call(path, body, visitor) {
     const reason = await response.json().then((b) => b?.error?.message, () => undefined);
     throw new AIError(typeof reason === "string" && reason ? reason.slice(0, 300) : "This app has reached its AI limit for now.");
   }
-  throw new AIError(`The AI request failed (${response.status}).`);
+  if (response.status === 409) {
+    const reason = await response.json().then((b) => b?.error?.message, () => undefined);
+    throw new AIError(typeof reason === "string" && reason ? reason.slice(0, 300) : "The AI request failed (409).", 409);
+  }
+  throw new AIError(`The AI request failed (${response.status}).`, response.status);
 }
 
-// A published app asks the gateway which request format and default model the company uses; a preview is told.
+// A published app asks the gateway which request format and default model the company uses, again every few minutes (the company can
+// change its provider or model while the app runs); a preview is told.
 async function published() {
   if (process.env.SYMPOSIA_AI_TOKEN) return {};
-  config ??= call("/v1/app/config").catch((error) => { config = undefined; throw error; });
+  if (config && Date.now() - configAt > CONFIG_MS) {
+    const stale = config;
+    config = call("/v1/app/config").catch(() => stale);
+    configAt = Date.now();
+  }
+  if (!config) {
+    config = call("/v1/app/config").catch((error) => { config = undefined; throw error; });
+    configAt = Date.now();
+  }
   return config;
 }
 
 /** Send one question and return the answer as text. `visitor` is your own user id, hashed and used only to share the app's rate limit. */
-export async function ask(prompt, { system, model, maxTokens = 1024, visitor } = {}) {
-  model ||= process.env.SYMPOSIA_AI_MODEL || (await published()).model || "default";
+export async function ask(prompt, options = {}) {
+  try {
+    return await run(prompt, options);
+  } catch (error) {
+    // The company changed its AI provider while this app ran: ask again which format and model to use, once.
+    if (error?.status !== 409 || process.env.SYMPOSIA_AI_TOKEN) throw error;
+    config = undefined;
+    return run(prompt, options);
+  }
+}
+
+async function run(prompt, { system, model, maxTokens = 1024, visitor } = {}) {
+  model ||= process.env.SYMPOSIA_AI_MODEL || "default";  // "default": the gateway gives it the model the owner chose, as it changes
   const wire = process.env.SYMPOSIA_AI_WIRE || (await published()).wire || "messages";
   if (wire === "chat") {
     const messages = [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: prompt }];
