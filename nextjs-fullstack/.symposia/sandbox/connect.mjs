@@ -18,10 +18,26 @@ export class ConnectError extends Error {
   constructor(message, status) { super(message); this.name = "ConnectError"; this.status = status; }
 }
 
-// A preview carries a token; a published app asks its cloud for a short-lived identity token made for this address.
+// Container Apps' identity endpoint gives the app's managed identity a token meant for Foundry's Entra audience.
+async function azureToken() {
+  const audience = (process.env.SYMPOSIA_CONNECT_AUDIENCE || "").trim();
+  if (!audience) throw new ConnectError(UNAVAILABLE);
+  const query = new URLSearchParams({ resource: audience, "api-version": "2019-08-01" });
+  if (process.env.AZURE_CLIENT_ID) query.set("client_id", process.env.AZURE_CLIENT_ID);
+  const response = await fetch(process.env.IDENTITY_ENDPOINT + "?" + query, {
+    headers: { "X-IDENTITY-HEADER": process.env.IDENTITY_HEADER || "" }, signal: AbortSignal.timeout(5000),
+  }).catch(() => null);
+  const body = response?.ok ? await response.json().catch(() => null) : null;
+  if (!body?.access_token) throw new ConnectError(UNAVAILABLE);
+  const expires = Number(body.expires_on) * 1000 - 5 * 60_000;
+  return { token: body.access_token, until: Math.min(Date.now() + 50 * 60_000, Number.isFinite(expires) ? expires : Infinity) };
+}
+
+// A preview carries a token; a published app asks its cloud for a short-lived identity token (Google: made for this address).
 async function credential(url) {
   if (process.env.SYMPOSIA_CONNECT_TOKEN) return process.env.SYMPOSIA_CONNECT_TOKEN;
   if (cached.url === url && Date.now() < cached.until) return cached.token;
+  if (process.env.IDENTITY_ENDPOINT) return (cached = { url, ...(await azureToken()) }).token;
   const metadata = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + encodeURIComponent(url);
   const response = await fetch(metadata, { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(5000) }).catch(() => null);
   if (!response?.ok) throw new ConnectError(UNAVAILABLE);
