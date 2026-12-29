@@ -10,14 +10,14 @@
 // The Node twin of sandbox_files.py: files live in this app's own private area and are served by
 // short-lived signed links, never a public bucket and never readable by another app. Preview ("dev")
 // and the published app ("prod") keep separate areas. It works the same wherever the app is published
-// (Google Cloud Storage, Azure Blob Storage, or a folder in Preview).
+// (Google Cloud Storage, Azure Blob Storage, Amazon S3, or a folder in Preview).
 import { appRequire, node } from "./_server.mjs";
 import { appSlug as app, databaseId, env } from "./db.mjs";
 
 export { env };
 
-// Where files live, set by the platform: "gcs" (Google Cloud Storage) or "blob" (Azure Blob Storage).
-export const BACKEND = (process.env.SYMPOSIA_FILES_BACKEND || "").trim() === "blob" ? "blob" : "gcs";
+// Where files live, set by the platform: "gcs" (Google Cloud Storage), "blob" (Azure Blob Storage) or "s3" (Amazon S3).
+export const BACKEND = { blob: "blob", s3: "s3" }[(process.env.SYMPOSIA_FILES_BACKEND || "").trim()] ?? "gcs";
 
 export function appSlug() {
   const explicit = process.env.SYMPOSIA_FILES_NAMESPACE;
@@ -44,10 +44,14 @@ function localPath(name) {
   return file;
 }
 
-let gcs, blobService;
-function bucket() {
+let gcs, blobService, s3Client;
+function bucketName() {
   const name = process.env.SYMPOSIA_FILES_BUCKET;
   if (!name) throw new Error("file storage isn't available here yet (SYMPOSIA_FILES_BUCKET unset)");
+  return name;
+}
+function bucket() {
+  const name = bucketName();
   if (!gcs) {
     const { Storage } = appRequire("@google-cloud/storage");
     gcs = new Storage({ projectId: process.env.GOOGLE_CLOUD_PROJECT || undefined });
@@ -68,6 +72,11 @@ function container() {
   return blobService.getContainerClient(name);
 }
 
+// Amazon S3, signed in as the app's own role.
+const s3 = () => (s3Client ||= new (appRequire("@aws-sdk/client-s3").S3Client)({ region: process.env.SYMPOSIA_AWS_REGION }));
+const s3Request = (command, name, options = {}) =>
+  new (appRequire("@aws-sdk/client-s3")[command])({ Bucket: bucketName(), Key: objectPath(name), ...options });
+
 // Stores bytes (a Buffer or Uint8Array) or a string under `name`. Returns the name you gave it.
 export async function put(name, data, { contentType } = {}) {
   if (typeof data === "string") data = Buffer.from(data, "utf8");
@@ -79,6 +88,7 @@ export async function put(name, data, { contentType } = {}) {
   } else if (BACKEND === "blob")
     await container().getBlockBlobClient(objectPath(name)).uploadData(data,
       contentType ? { blobHTTPHeaders: { blobContentType: contentType } } : {});
+  else if (BACKEND === "s3") await s3().send(s3Request("PutObjectCommand", name, { Body: data, ContentType: contentType }));
   else await bucket().file(objectPath(name)).save(data, { contentType, resumable: false });
   return name;
 }
@@ -88,6 +98,7 @@ export async function read(name) {
   const local = localPath(name);
   if (local) return node("fs/promises").readFile(local);
   if (BACKEND === "blob") return container().getBlockBlobClient(objectPath(name)).downloadToBuffer();
+  if (BACKEND === "s3") return Buffer.from(await (await s3().send(s3Request("GetObjectCommand", name))).Body.transformToByteArray());
   const [data] = await bucket().file(objectPath(name)).download();
   return data;
 }
@@ -105,6 +116,8 @@ export async function url(name, ttlSeconds = 3600) {
       permissions: BlobSASPermissions.parse("r"), startsOn, expiresOn }, key, blobService.accountName);
     return `${target.url}/${encoded(blobName)}?${sas}`;
   }
+  if (BACKEND === "s3")
+    return appRequire("@aws-sdk/s3-request-presigner").getSignedUrl(s3(), s3Request("GetObjectCommand", name), { expiresIn: ttlSeconds });
   const [link] = await bucket().file(objectPath(name)).getSignedUrl({ version: "v4", action: "read",
     expires: Date.now() + ttlSeconds * 1000 });
   return link;
@@ -115,6 +128,7 @@ export async function remove(name) {
   const local = localPath(name);
   if (local) return node("fs/promises").rm(local, { force: true });
   if (BACKEND === "blob") await container().getBlockBlobClient(objectPath(name)).deleteIfExists().catch(() => {});
+  else if (BACKEND === "s3") await s3().send(s3Request("DeleteObjectCommand", name)).catch(() => {});
   else await bucket().file(objectPath(name)).delete({ ignoreNotFound: true }).catch(() => {});
 }
 export { remove as delete };

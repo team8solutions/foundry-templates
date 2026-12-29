@@ -8,7 +8,7 @@
 // The Node twin of sandbox_ai.py. It works the same in Preview and in the published app: calls go through
 // the platform's gateway, use the AI provider and models your company allows, and count against your
 // budget. Never call it from browser code, and never put an AI provider's key in the app.
-import { node } from "./_server.mjs";
+import { appRequire, node } from "./_server.mjs";
 
 const UNAVAILABLE = "AI is available only in Foundry previews and published apps";
 
@@ -31,11 +31,26 @@ function base() {
 async function credential(url) {
   if (process.env.SYMPOSIA_AI_TOKEN) return process.env.SYMPOSIA_AI_TOKEN;
   if (Date.now() < cached.until) return cached.token;
+  if (process.env.SYMPOSIA_AI_IDENTITY === "aws") {
+    // Five minutes: a token may not outlive the role's own sign-in, which can be that close to its renewal.
+    cached = { token: await awsToken(url), until: Date.now() + 4 * 60_000 };
+    return cached.token;
+  }
   const metadata = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + encodeURIComponent(url);
   const response = await fetch(metadata, { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(5000) }).catch(() => null);
   if (!response?.ok) throw new AIError(UNAVAILABLE);
   cached = { token: await response.text(), until: Date.now() + 50 * 60_000 };
   return cached.token;
+}
+
+async function awsToken(url) {
+  try {
+    const { STSClient, GetWebIdentityTokenCommand } = appRequire("@aws-sdk/client-sts");
+    const sts = new STSClient({ region: process.env.SYMPOSIA_AWS_REGION });
+    return (await sts.send(new GetWebIdentityTokenCommand({ Audience: [url], SigningAlgorithm: "RS256", DurationSeconds: 300 }))).WebIdentityToken;
+  } catch {
+    throw new AIError(UNAVAILABLE);
+  }
 }
 
 async function call(path, body, visitor) {
