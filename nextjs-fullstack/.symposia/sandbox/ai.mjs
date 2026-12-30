@@ -28,6 +28,21 @@ function base() {
 }
 
 // A preview carries a gateway token; a published app asks its cloud for a short-lived identity token.
+// Container Apps' identity endpoint gives the app's managed identity a token meant for the gateway's Entra audience.
+async function azureToken() {
+  const audience = (process.env.SYMPOSIA_AI_AUDIENCE || "").trim();
+  if (!audience) throw new AIError(UNAVAILABLE);
+  const query = new URLSearchParams({ resource: audience, "api-version": "2019-08-01" });
+  if (process.env.AZURE_CLIENT_ID) query.set("client_id", process.env.AZURE_CLIENT_ID);
+  const response = await fetch(process.env.IDENTITY_ENDPOINT + "?" + query, {
+    headers: { "X-IDENTITY-HEADER": process.env.IDENTITY_HEADER || "" }, signal: AbortSignal.timeout(5000),
+  }).catch(() => null);
+  const body = response?.ok ? await response.json().catch(() => null) : null;
+  if (!body?.access_token) throw new AIError(UNAVAILABLE);
+  const expires = Number(body.expires_on) * 1000 - 5 * 60_000;
+  return { token: body.access_token, until: Math.min(Date.now() + 50 * 60_000, Number.isFinite(expires) ? expires : Infinity) };
+}
+
 async function credential(url) {
   if (process.env.SYMPOSIA_AI_TOKEN) return process.env.SYMPOSIA_AI_TOKEN;
   if (Date.now() < cached.until) return cached.token;
@@ -36,6 +51,7 @@ async function credential(url) {
     cached = { token: await awsToken(url), until: Date.now() + 4 * 60_000 };
     return cached.token;
   }
+  if (process.env.IDENTITY_ENDPOINT) return (cached = await azureToken()).token;
   const metadata = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + encodeURIComponent(url);
   const response = await fetch(metadata, { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(5000) }).catch(() => null);
   if (!response?.ok) throw new AIError(UNAVAILABLE);
