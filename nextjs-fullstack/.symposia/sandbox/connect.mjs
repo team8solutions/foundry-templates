@@ -6,10 +6,9 @@
 //     catch (error) { if (error instanceof ConnectError) { /* error.message is safe to show a visitor */ } }
 //
 // The Node twin of sandbox_connect.py. The owner connects a tool once on the Connectors page and every app they build can use it;
-// until then the call is refused with a message that says what to do. It works in Preview and in a published app on Google
-// Cloud; a published app uses the owner's tools for everyone who opens it. Never call it from browser code, and never put a token
-// or key in the app.
-import "./_server.mjs";
+// until then the call is refused with a message that says what to do. It works in Preview and in a published app; a published app
+// uses the owner's tools for everyone who opens it. Never call it from browser code, and never put a token or key in the app.
+import { appRequire } from "./_server.mjs";
 
 const UNAVAILABLE = "Connected tools are not available to this app yet";
 let cached = { url: "", token: "", until: 0 };
@@ -33,10 +32,26 @@ async function azureToken() {
   return { token: body.access_token, until: Math.min(Date.now() + 50 * 60_000, Number.isFinite(expires) ? expires : Infinity) };
 }
 
+// AWS gives the app's role a token meant for Foundry, signed by the account's own issuer.
+async function awsToken() {
+  try {
+    const { STSClient, GetWebIdentityTokenCommand } = appRequire("@aws-sdk/client-sts");
+    const sts = new STSClient({ region: process.env.SYMPOSIA_AWS_REGION });
+    return (await sts.send(new GetWebIdentityTokenCommand({ Audience: [process.env.SYMPOSIA_CONNECT_AUDIENCE], SigningAlgorithm: "RS256", DurationSeconds: 300 }))).WebIdentityToken;
+  } catch {
+    throw new ConnectError(UNAVAILABLE);
+  }
+}
+
 // A preview carries a token; a published app asks its cloud for a short-lived identity token (Google: made for this address).
 async function credential(url) {
   if (process.env.SYMPOSIA_CONNECT_TOKEN) return process.env.SYMPOSIA_CONNECT_TOKEN;
   if (cached.url === url && Date.now() < cached.until) return cached.token;
+  if (process.env.SYMPOSIA_CONNECT_IDENTITY === "aws") {
+    // Five minutes: a token may not outlive the role's own sign-in, which can be that close to its renewal.
+    cached = { url, token: await awsToken(), until: Date.now() + 4 * 60_000 };
+    return cached.token;
+  }
   if (process.env.IDENTITY_ENDPOINT) return (cached = { url, ...(await azureToken()) }).token;
   const metadata = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=" + encodeURIComponent(url);
   const response = await fetch(metadata, { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(5000) }).catch(() => null);

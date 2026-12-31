@@ -30,9 +30,9 @@ import {
 export { AlreadyExists, NotFound, NotSupported, FieldValue, Timestamp, DocumentReference };
 
 const ATTEMPTS = 10; // optimistic writes: tries before giving up when other writes keep getting in first
-const BATCH_MAX = 100; // Cosmos's limit on the operations of one transactional batch
+export const BATCH_MAX = 100; // Cosmos's limit on the operations of one transactional batch
 
-class Conflict extends Error {} // another write changed an item this one read: run the work again
+export class Conflict extends Error {} // another write changed an item this one read: run the work again
 
 // Cosmos ids are at most 255 characters and cannot hold '/': a hash of the document's path.
 const itemId = (parent, id) => node("crypto").createHash("sha256").update(`${parent}/${id}`).digest("hex");
@@ -104,7 +104,7 @@ function list(op, value) {
   return value.map((v) => encode(v, null));
 }
 
-function matches(data, fieldPath, op, value) {
+export function matches(data, fieldPath, op, value) {
   const [found, field] = at(data, split(fieldPath));
   if (!found) return false;
   if (["in", "not-in", "array-contains-any"].includes(op)) {
@@ -155,7 +155,7 @@ function pushed(query, parameters) {
   return { where, exact };
 }
 
-function arrange(query, items) {
+export function arrange(query, items) {
   const { filters, orders, start, end, last, limit, offset } = query._state;
   const paths = orders.map(([fieldPath, direction]) => [split(fieldPath), direction]);
   const row = (item) => paths.map(([path]) => at(item.data, path)[1]);
@@ -255,7 +255,7 @@ function bound(kind, expression, [values, exclusive, which], descending, param) 
 
 // ── The database ────────────────────────────────────────────────────────────────────────────────────
 // One write's (or transaction's) reads and the changes it will commit.
-class Session {
+export class Session {
   constructor(client) {
     this.client = client;
     this._read = new Map(); // item id -> the stored item, or null, as first read
@@ -503,9 +503,11 @@ export class Client {
     }
   }
 
+  _session() { return new Session(this); } // _store-dynamodb.mjs has its own
+
   async _atomic(work) {
     for (let attempt = 1; ; attempt++) {
-      const session = new Session(this);
+      const session = this._session();
       try {
         const result = await work(session);
         await session.commit();
